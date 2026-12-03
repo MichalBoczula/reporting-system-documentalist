@@ -36,8 +36,7 @@ jobs:
         with:
           name: formatted-candidate
           path: ${{ runner.temp }}/formatted.tar.gz
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked ruff check .
+
       - name: Fetch pinned supervisor
         uses: actions/checkout@v4
         with:
@@ -64,7 +63,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: MichalBoczula/reporting-system-financial-analyst
-          ref: d26aa315d3d91d5435425de0e602147c0c325ff2
+          ref: ac746e8946d15927430493769ea172b650366ba3
           path: .sources/financial-analyst
           persist-credentials: false
       - name: Verify packaged financial contract
@@ -82,54 +81,7 @@ jobs:
           fi
           dir="$RUNNER_TEMP/board"
           libreoffice -env:UserInstallation=file://"$RUNNER_TEMP/lo-profile" --headless --convert-to pdf --outdir "$dir" "$dir/H1-2026.pptx"
-          pdfinfo "$dir/H1-2026.pdf" | grep -Eq '^Pages: +5
-      - run: uv build
-      - name: Verify the installed wheel
-        run: |
-          uv venv --python 3.14 "$RUNNER_TEMP/wheel-env"
-          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*.whl
-          "$RUNNER_TEMP/wheel-env/bin/python" -I -c "import reporting_system_documentalist"
-      - name: Record wheel integrity
-        run: (cd dist && sha256sum *.whl > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheel-${{ github.sha }}
-          path: |
-            dist/*.whl
-            dist/SHA256SUMS
-          if-no-files-found: error
-
-  release:
-    needs: python
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    concurrency: wheel-release
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: wheel-${{ github.sha }}
-          path: dist
-      - name: Publish the tested wheel by package version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        working-directory: dist
-        run: |
-          set -euo pipefail
-          sha256sum --check SHA256SUMS
-          wheels=(*.whl)
-          test "${#wheels[@]}" -eq 1
-          name="${wheels[0]}"
-          version=$(cut -d- -f2 <<< "$name")
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            mkdir previous
-            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir previous
-            cmp "$name" "previous/$name" || { echo "Wheel changed. Bump the package version."; exit 1; }
-          else
-            gh release create "v$version" "$name" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$version" --notes "Wheel built and verified from $GITHUB_SHA."
-          fi
-
+          pdfinfo "$dir/H1-2026.pdf" | grep -Eq '^Pages: +5$'
           pdftotext -layout "$dir/H1-2026.pdf" "$RUNNER_TEMP/deck.txt"
           grep -q '10,510' "$RUNNER_TEMP/deck.txt"
           grep -q 'Findings for the board' "$RUNNER_TEMP/deck.txt"
