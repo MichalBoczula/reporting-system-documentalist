@@ -9,7 +9,17 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      RS_CONTRACT_DIR: .sources/supervisor/contracts/v1
+      RS_AZURITE: "DefaultEndpointsProtocol=http;AccountName=reporting;AccountKey=cmVwb3J0aW5nLWVtdWxhdG9yLXRlc3Qta2V5;BlobEndpoint=http://127.0.0.1:10000/reporting;"
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+        env:
+          AZURITE_ACCOUNTS: reporting:cmVwb3J0aW5nLWVtdWxhdG9yLXRlc3Qta2V5
+        ports:
+          - 10000:10000
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -19,7 +29,60 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff format --check .
       - run: uv run --locked ruff check .
-      - run: uv run --locked pytest
+      - name: Fetch pinned supervisor
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-supervisor
+          ref: 845251ac867ca2cd02ab1c433988dc9b43e48bee
+          path: .sources/supervisor
+          persist-credentials: false
+          sparse-checkout: contracts/v1
+      - name: Fetch pinned sales-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-sales-analyst
+          ref: 1efebfe117e0242c3224ed9995376561db24f670
+          path: .sources/sales-analyst
+          persist-credentials: false
+      - name: Fetch pinned production-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-production-analyst
+          ref: f312d56f7111ad43289061a9ab2a89be4581e00d
+          path: .sources/production-analyst
+          persist-credentials: false
+      - name: Fetch pinned financial-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-financial-analyst
+          ref: ac746e8946d15927430493769ea172b650366ba3
+          path: .sources/financial-analyst
+          persist-credentials: false
+      - name: Verify packaged financial contract
+        run: cmp "$RS_CONTRACT_DIR/handoffs.schema.json" src/reporting_system_documentalist/handoffs.schema.json
+      - name: Install pinned integration specialists
+        run: uv pip install .sources/sales-analyst .sources/production-analyst .sources/financial-analyst
+      - run: uv run --no-sync pytest
+      - name: Generate the H1 reference board pack through all four specialists
+        run: uv run --no-sync python tools/reference_board_pack.py "$RS_CONTRACT_DIR" "$RUNNER_TEMP/board"
+      - name: Check the deck at presentation size
+        run: |
+          if ! command -v libreoffice >/dev/null || ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libreoffice-impress poppler-utils
+          fi
+          dir="$RUNNER_TEMP/board"
+          libreoffice -env:UserInstallation=file://"$RUNNER_TEMP/lo-profile" --headless --convert-to pdf --outdir "$dir" "$dir/H1-2026.pptx"
+          pdfinfo "$dir/H1-2026.pdf" | grep -Eq '^Pages: +5$'
+          pdftotext -layout "$dir/H1-2026.pdf" "$RUNNER_TEMP/deck.txt"
+          grep -q '10,510' "$RUNNER_TEMP/deck.txt"
+          grep -q 'Findings for the board' "$RUNNER_TEMP/deck.txt"
+          pdftoppm -f 2 -l 2 -singlefile -scale-to 1200 -png "$dir/H1-2026.pdf" "$dir/board-measures"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: board-pack-H1-2026
+          path: ${{ runner.temp }}/board/
+          if-no-files-found: error
       - run: uv build
       - name: Verify the installed wheel
         run: |
