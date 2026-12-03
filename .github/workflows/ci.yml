@@ -27,16 +27,8 @@ jobs:
           version: "0.13.9"
       - run: uv python install 3.14
       - run: uv sync --locked
-      - name: Format candidate for review
-        run: |
-          uv run ruff check --fix src tests tools || true
-          uv run ruff format src tests tools
-          tar czf "$RUNNER_TEMP/formatted.tar.gz" src tests tools
-      - uses: actions/upload-artifact@v4
-        with:
-          name: formatted-candidate
-          path: ${{ runner.temp }}/formatted.tar.gz
-
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
       - name: Fetch pinned supervisor
         uses: actions/checkout@v4
         with:

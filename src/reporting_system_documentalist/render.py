@@ -105,7 +105,10 @@ def make_workbook(report, edition, revision, rows, categories, series):
     if series:
         chart = BarChart()
         chart.title = f"Board measures ({categories[0][1]})"
-        chart.add_data(Reference(data, min_col=2, max_col=len(series) + 1, min_row=1, max_row=len(categories) + 1), titles_from_data=True)
+        chart.add_data(
+            Reference(data, min_col=2, max_col=len(series) + 1, min_row=1, max_row=len(categories) + 1),
+            titles_from_data=True,
+        )
         chart.set_categories(Reference(data, min_col=1, min_row=2, max_row=len(categories) + 1))
         summary.add_chart(chart, "A16")
     metrics = book.create_sheet("Metrics")
@@ -175,10 +178,14 @@ def make_deck(report, edition, revision, rows, categories, series):
     box(page, "comparison", "Compared with " + compare, 0.65, 3.95, 12, 0.65, 23)
     page = slide("Board measures")
     if rows:
-        table = page.shapes.add_table(len(rows) + 1, 4, Inches(0.7), Inches(1.55), Inches(12), Inches(0.62 * (len(rows) + 1))).table
+        table = page.shapes.add_table(
+            len(rows) + 1, 4, Inches(0.7), Inches(1.55), Inches(12), Inches(0.62 * (len(rows) + 1))
+        ).table
         for col, width in zip(table.columns, (4.7, 1.6, 2.8, 2.9), strict=True):
             col.width = Inches(width)
-        for i, row in enumerate([("Measure", "Unit", "Period", "Comparison"), *[(a, b, formatted(c), formatted(d)) for a, b, c, d in rows]]):
+        for i, row in enumerate(
+            [("Measure", "Unit", "Period", "Comparison"), *[(a, b, formatted(c), formatted(d)) for a, b, c, d in rows]]
+        ):
             for j, value in enumerate(row):
                 cell = table.cell(i, j)
                 cell.text = value
@@ -195,7 +202,9 @@ def make_deck(report, edition, revision, rows, categories, series):
         values.categories = [c[0] for c in categories]
         for name, numbers in series:
             values.add_series(name, numbers)
-        chart = page.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.8), Inches(1.55), Inches(11.9), Inches(4.95), values).chart
+        chart = page.shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.8), Inches(1.55), Inches(11.9), Inches(4.95), values
+        ).chart
         chart.has_legend = True
         chart.legend.position = XL_LEGEND_POSITION.BOTTOM
         chart.legend.include_in_layout = False
@@ -210,10 +219,22 @@ def make_deck(report, edition, revision, rows, categories, series):
     if not report["findings"]:
         box(page, "empty", "No findings supplied for this edition.", 0.7, 2.1, 11, 0.8)
     page = slide("Source workbooks")
-    sources = sorted({(s["blob"], s["version_id"]) for m in [*report["metrics"], *report["findings"]] for s in m["evidence"]})
+    sources = sorted(
+        {(s["blob"], s["version_id"]) for m in [*report["metrics"], *report["findings"]] for s in m["evidence"]}
+    )
     for i, (blob, version) in enumerate(sources[:5]):
         box(page, f"source-{i}", short(f"{blob}   ·   {version}", 86), 0.7, 1.5 + 0.7 * i, 11.9, 0.65, 17)
-    box(page, "source-index", f"{len(sources)} pinned workbooks. Open the Evidence worksheet for every metric and source row.", 0.7, 5.65, 11.9, 0.85, 19, TEAL)
+    box(
+        page,
+        "source-index",
+        f"{len(sources)} pinned workbooks. Open the Evidence worksheet for every metric and source row.",
+        0.7,
+        5.65,
+        11.9,
+        0.85,
+        19,
+        TEAL,
+    )
     buf = BytesIO()
     deck.save(buf)
     return buf.getvalue()

@@ -10,6 +10,7 @@ from azure.core.exceptions import ResourceExistsError
 from azure.storage.blob import BlobServiceClient
 from openpyxl import load_workbook
 from pptx import Presentation
+
 from reporting_system_documentalist import render, stage
 
 
@@ -54,7 +55,7 @@ class DocumentTests(TestCase):
         self.assertEqual(book["Metrics"]["C2"].value, 2510)
         self.assertEqual(book["Chart data"]["B2"].value, 2510)
         self.assertEqual(book["Evidence"]["F2"].value, "INV-4102-01")
-        chart, = [s.chart for p in deck.slides for s in p.shapes if s.has_chart]
+        (chart,) = [s.chart for p in deck.slides for s in p.shapes if s.has_chart]
         self.assertEqual(chart.series[0].values, (2510.0,))
         self.assertEqual(len(deck.slides), 5)
 

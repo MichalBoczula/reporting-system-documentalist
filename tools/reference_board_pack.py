@@ -7,10 +7,11 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from openpyxl import load_workbook
-from reporting_system_documentalist import render
 from reporting_system_financial_analyst import analyze as financial_analysis
 from reporting_system_production_analyst import analyze as production_analysis
 from reporting_system_sales_analyst import analyze as sales_analysis
+
+from reporting_system_documentalist import render
 
 
 def main(contract_dir, destination):
