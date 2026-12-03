@@ -1,18 +1,187 @@
-name: Resolve release dependencies
-on: pull_request
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
 permissions:
   contents: read
+
 jobs:
-  lock:
+  python:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RS_CONTRACT_DIR: .sources/supervisor/contracts/v1
+      RS_AZURITE: "DefaultEndpointsProtocol=http;AccountName=reporting;AccountKey=cmVwb3J0aW5nLWVtdWxhdG9yLXRlc3Qta2V5;BlobEndpoint=http://127.0.0.1:10000/reporting;"
+    services:
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+        env:
+          AZURITE_ACCOUNTS: reporting:cmVwb3J0aW5nLWVtdWxhdG9yLXRlc3Qta2V5
+        ports:
+          - 10000:10000
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.13.9"
       - run: uv python install 3.14
-      - run: uv lock
+      - run: uv sync --locked
+      - name: Format candidate for review
+        run: |
+          uv run ruff check --fix src tests tools || true
+          uv run ruff format src tests tools
+          tar czf "$RUNNER_TEMP/formatted.tar.gz" src tests tools
       - uses: actions/upload-artifact@v4
         with:
-          name: dependency-lock
-          path: uv.lock
+          name: formatted-candidate
+          path: ${{ runner.temp }}/formatted.tar.gz
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ruff check .
+      - name: Fetch pinned supervisor
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-supervisor
+          ref: 845251ac867ca2cd02ab1c433988dc9b43e48bee
+          path: .sources/supervisor
+          persist-credentials: false
+          sparse-checkout: contracts/v1
+      - name: Fetch pinned sales-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-sales-analyst
+          ref: 1efebfe117e0242c3224ed9995376561db24f670
+          path: .sources/sales-analyst
+          persist-credentials: false
+      - name: Fetch pinned production-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-production-analyst
+          ref: f312d56f7111ad43289061a9ab2a89be4581e00d
+          path: .sources/production-analyst
+          persist-credentials: false
+      - name: Fetch pinned financial-analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-financial-analyst
+          ref: d26aa315d3d91d5435425de0e602147c0c325ff2
+          path: .sources/financial-analyst
+          persist-credentials: false
+      - name: Verify packaged financial contract
+        run: cmp "$RS_CONTRACT_DIR/handoffs.schema.json" src/reporting_system_documentalist/handoffs.schema.json
+      - name: Install pinned integration specialists
+        run: uv pip install .sources/sales-analyst .sources/production-analyst .sources/financial-analyst
+      - run: uv run --no-sync pytest
+      - name: Generate the H1 reference board pack through all four specialists
+        run: uv run --no-sync python tools/reference_board_pack.py "$RS_CONTRACT_DIR" "$RUNNER_TEMP/board"
+      - name: Check the deck at presentation size
+        run: |
+          if ! command -v libreoffice >/dev/null || ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libreoffice-impress poppler-utils
+          fi
+          dir="$RUNNER_TEMP/board"
+          libreoffice -env:UserInstallation=file://"$RUNNER_TEMP/lo-profile" --headless --convert-to pdf --outdir "$dir" "$dir/H1-2026.pptx"
+          pdfinfo "$dir/H1-2026.pdf" | grep -Eq '^Pages: +5
+      - run: uv build
+      - name: Verify the installed wheel
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/wheel-env"
+          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*.whl
+          "$RUNNER_TEMP/wheel-env/bin/python" -I -c "import reporting_system_documentalist"
+      - name: Record wheel integrity
+        run: (cd dist && sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ github.sha }}
+          path: |
+            dist/*.whl
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    needs: python
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: wheel-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ github.sha }}
+          path: dist
+      - name: Publish the tested wheel by package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          wheels=(*.whl)
+          test "${#wheels[@]}" -eq 1
+          name="${wheels[0]}"
+          version=$(cut -d- -f2 <<< "$name")
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir previous
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir previous
+            cmp "$name" "previous/$name" || { echo "Wheel changed. Bump the package version."; exit 1; }
+          else
+            gh release create "v$version" "$name" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$version" --notes "Wheel built and verified from $GITHUB_SHA."
+          fi
+
+          pdftotext -layout "$dir/H1-2026.pdf" "$RUNNER_TEMP/deck.txt"
+          grep -q '10,510' "$RUNNER_TEMP/deck.txt"
+          grep -q 'Findings for the board' "$RUNNER_TEMP/deck.txt"
+          pdftoppm -f 2 -l 2 -singlefile -scale-to 1200 -png "$dir/H1-2026.pdf" "$dir/board-measures"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: board-pack-H1-2026
+          path: ${{ runner.temp }}/board/
+          if-no-files-found: error
+      - run: uv build
+      - name: Verify the installed wheel
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/wheel-env"
+          uv pip install --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*.whl
+          "$RUNNER_TEMP/wheel-env/bin/python" -I -c "import reporting_system_documentalist"
+      - name: Record wheel integrity
+        run: (cd dist && sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ github.sha }}
+          path: |
+            dist/*.whl
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    needs: python
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: wheel-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ github.sha }}
+          path: dist
+      - name: Publish the tested wheel by package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          wheels=(*.whl)
+          test "${#wheels[@]}" -eq 1
+          name="${wheels[0]}"
+          version=$(cut -d- -f2 <<< "$name")
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir previous
+            gh release download "v$version" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir previous
+            cmp "$name" "previous/$name" || { echo "Wheel changed. Bump the package version."; exit 1; }
+          else
+            gh release create "v$version" "$name" SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$version" --notes "Wheel built and verified from $GITHUB_SHA."
+          fi
