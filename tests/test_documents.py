@@ -102,3 +102,50 @@ class DocumentTests(TestCase):
             self.assertEqual(len(list(container.list_blobs())), 2)
         finally:
             container.delete_container()
+
+
+def test_hr_and_legacy_downloads_with_zero_activity_and_evidence():
+    legacy = fixture()
+    report = {**legacy, "departments": ["Sales", "Production", "HR"]}
+    src = {"blob": "HR/2026-06.xlsx", "version_id": "v2", "sheet": "PersonnelCosts", "row_id": "HR-012"}
+    for scope in ("period", "hr/2026-06/CC-OFFICE/Benefits"):
+        for key, value in [
+            ("personnel_cost_pln", -25.25),
+            ("included_in_production_pln", 0),
+            ("additional_personnel_cost_pln", -25.25),
+        ]:
+            report["metrics"] = [
+                *report["metrics"],
+                {"metric_id": f"{scope}/{key}", "label": key, "unit": "PLN", "value": value, "evidence": [src]},
+            ]
+    report["metrics"].append(
+        {
+            "metric_id": "period/combined_cost_pln",
+            "label": "Combined cost",
+            "unit": "PLN",
+            "value": -25.25,
+            "evidence": [src],
+        }
+    )
+    store = FakeContainer()
+    for rev, edition in ((1, legacy), (2, report)):
+        refs = stage(edition, "2026-H1", rev, store)
+        book = load_workbook(BytesIO(store.blobs[refs["xlsx"]["blob"]]))
+        deck = Presentation(BytesIO(store.blobs[refs["pptx"]["blob"]]))
+        titles = [s.text for page in deck.slides for s in page.shapes if s.name == "title"]
+        assert ("Personnel costs" in book.sheetnames) == (rev == 2)
+        assert ("Personnel costs" in titles) == (rev == 2)
+        if rev == 2:
+            assert list(book["Personnel costs"].values)[-1][2:] == (-25.25, 0)
+            assert list(book["Personnel by cost center"].values)[1] == (
+                "2026-06",
+                "CC-OFFICE",
+                "Benefits",
+                -25.25,
+                0,
+                -25.25,
+            )
+            assert any(row[2:] == tuple(src.values()) for row in book["Evidence"].values)
+            tables = [s.table for slide in deck.slides for s in slide.shapes if s.has_table]
+            assert [c.text for c in list(tables[-1].rows)[-1].cells][2:] == ["-25.25", "0"]
+        book.close()
