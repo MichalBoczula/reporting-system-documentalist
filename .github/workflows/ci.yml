@@ -33,10 +33,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: MichalBoczula/reporting-system-supervisor
-          ref: 845251ac867ca2cd02ab1c433988dc9b43e48bee
+          ref: 362095cb9352eb3d089b926a7eda0c1f456148b0
           path: .sources/supervisor
           persist-credentials: false
-          sparse-checkout: contracts/v1
+          sparse-checkout: contracts
       - name: Fetch pinned sales-analyst
         uses: actions/checkout@v4
         with:
@@ -51,19 +51,28 @@ jobs:
           ref: f312d56f7111ad43289061a9ab2a89be4581e00d
           path: .sources/production-analyst
           persist-credentials: false
+      - name: Fetch pinned HR analyst
+        uses: actions/checkout@v4
+        with:
+          repository: MichalBoczula/reporting-system-hr-analyst
+          ref: 5e91577c60496801cd16e47ac926d1955e041e61
+          path: .sources/hr-analyst
+          persist-credentials: false
       - name: Fetch pinned financial-analyst
         uses: actions/checkout@v4
         with:
           repository: MichalBoczula/reporting-system-financial-analyst
-          ref: ac746e8946d15927430493769ea172b650366ba3
+          ref: 676769c5abdec5e964fdcbb0553c01cfd8c51144
           path: .sources/financial-analyst
           persist-credentials: false
       - name: Verify packaged financial contract
-        run: cmp "$RS_CONTRACT_DIR/handoffs.schema.json" src/reporting_system_documentalist/handoffs.schema.json
+        run: |
+          cmp "$RS_CONTRACT_DIR/handoffs.schema.json" src/reporting_system_documentalist/handoffs.schema.json
+          cmp "$RS_CONTRACT_DIR/../hr/v1/finance.schema.json" src/reporting_system_documentalist/hr-finance.schema.json
       - name: Install pinned integration specialists
-        run: uv pip install .sources/sales-analyst .sources/production-analyst .sources/financial-analyst
+        run: uv pip install .sources/sales-analyst .sources/production-analyst .sources/financial-analyst .sources/hr-analyst
       - run: uv run --no-sync pytest
-      - name: Generate the H1 reference board pack through all four specialists
+      - name: Generate the H1 reference board pack through all five specialists
         run: uv run --no-sync python tools/reference_board_pack.py "$RS_CONTRACT_DIR" "$RUNNER_TEMP/board"
       - name: Check the deck at presentation size
         run: |
@@ -73,9 +82,12 @@ jobs:
           fi
           dir="$RUNNER_TEMP/board"
           libreoffice -env:UserInstallation=file://"$RUNNER_TEMP/lo-profile" --headless --convert-to pdf --outdir "$dir" "$dir/H1-2026.pptx"
-          pdfinfo "$dir/H1-2026.pdf" | grep -Eq '^Pages: +5$'
+          pdfinfo "$dir/H1-2026.pdf" | grep -Eq '^Pages: +6$'
           pdftotext -layout "$dir/H1-2026.pdf" "$RUNNER_TEMP/deck.txt"
           grep -q '10,510' "$RUNNER_TEMP/deck.txt"
+          grep -q 'Personnel costs' "$RUNNER_TEMP/deck.txt"
+          grep -q '20,270.25' "$RUNNER_TEMP/deck.txt"
+          grep -q '1,650.25' "$RUNNER_TEMP/deck.txt"
           grep -q 'Findings for the board' "$RUNNER_TEMP/deck.txt"
           pdftoppm -f 2 -l 2 -singlefile -scale-to 1200 -png "$dir/H1-2026.pdf" "$dir/board-measures"
       - uses: actions/upload-artifact@v4

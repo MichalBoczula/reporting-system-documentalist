@@ -1,6 +1,6 @@
 # Reporting System Documentalist
 
-Version 0.2.0 renders a board workbook and presentation from the same approved v1 FinanceOutput.
+Version 0.3.0 renders a board workbook and presentation from the same approved Finance output. Three-department editions include a personnel cost comparison, a monthly cost-center and category breakdown in Excel, and a board slide explaining the combined cost. Two-department editions retain the original layout.
 
 ```python
 from reporting_system_documentalist import render, stage
@@ -17,4 +17,4 @@ Both Office files are reopened to check edition metadata, approved figures and c
 
 Use Python 3.14 and uv. Run `uv sync --locked`, `uv run ruff check src tests tools`, `uv run ruff format --check src tests tools` and `uv build`. Set `RS_CONTRACT_DIR` to the supervisor's contracts/v1 directory for pytest. Set `RS_AZURITE` to the connection string of a disposable Blob emulator to run the SDK integration test. CI runs both the recovery test and the Azurite test.
 
-To generate the sample board pack, install the Sales, Production and Finance packages from the revisions pinned in CI using `uv pip install`. Run `uv run --no-sync python tools/reference_board_pack.py "$RS_CONTRACT_DIR" ./board-pack`. CI also exports the example deck to PDF and checks the rendered page count and headline figures. The downloadable board-pack-H1-2026 workflow artifact includes the two Office files and the rendered preview.
+To generate the sample board pack, install the Sales, Production, HR and Finance packages from the revisions pinned in CI using `uv pip install`. Run `uv run --no-sync python tools/reference_board_pack.py "$RS_CONTRACT_DIR" ./board-pack`. CI also exports the example deck to PDF and checks the rendered page count and headline figures. The downloadable board-pack-H1-2026 workflow artifact includes the two Office files and the rendered preview.

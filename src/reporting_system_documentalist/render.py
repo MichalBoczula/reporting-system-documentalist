@@ -18,9 +18,22 @@ from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.util import Inches, Pt
+from referencing import Registry, Resource
 
 SCHEMA = json.loads(files(__package__).joinpath("handoffs.schema.json").read_text())
 INPUT = Draft202012Validator({**SCHEMA, "$ref": "#/$defs/DocumentalistInput"})
+HR_SCHEMA = json.loads(files(__package__).joinpath("hr-finance.schema.json").read_text())
+HR_INPUT = Draft202012Validator(
+    {**HR_SCHEMA, "$ref": "#/$defs/FinanceOutput"},
+    registry=Registry().with_resource("urn:reporting-system:handoffs:v1", Resource.from_contents(SCHEMA)),
+)
+HR_MEASURES = {
+    "personnel_cost_pln": "Total personnel cost",
+    "included_in_production_pln": "Already in production cost",
+    "additional_personnel_cost_pln": "Additional personnel cost",
+    "production_cost_pln": "Production cost",
+    "combined_cost_pln": "Combined cost",
+}
 NAVY = "17344B"
 TEAL = "00796E"
 BLUE = "5B7796"
@@ -46,7 +59,7 @@ def formatted(value):
     return "—" if value is None else f"{value:,.2f}".removesuffix(".00")
 
 
-def board_rows(metrics):
+def board_rows(metrics, personnel):
     rows = []
     for key, name in MEASURES.items():
         current = metrics.get("period/" + key)
@@ -54,9 +67,38 @@ def board_rows(metrics):
         if current or prior:
             selected = current or prior
             rows.append((name, selected["unit"], current and current["value"], prior and prior["value"]))
+    if personnel:
+        rows.append(personnel[-1])
     if not rows:
         rows = [(short(m["label"], 42), m["unit"], m["value"], None) for m in list(metrics.values())[:6]]
     return rows
+
+
+def personnel_rows(metrics):
+    # The three-department contract defines absent additive postings as zero in a closed window.
+    def amount(scope, key):
+        metric = metrics.get(f"{scope}/{key}")
+        return metric["value"] if metric else 0
+
+    return [(label, "PLN", amount("period", key), amount("comparison", key)) for key, label in HR_MEASURES.items()]
+
+
+def cost_details(report):
+    details = {}
+    for entry in report["metrics"]:
+        parts = entry["metric_id"].split("/")
+        if len(parts) == 5 and parts[0] == "hr":
+            _, month, center, category, field = parts
+            details.setdefault((month, center, category), {})[field] = entry["value"]
+    return [
+        (
+            *key,
+            values["personnel_cost_pln"],
+            values["included_in_production_pln"],
+            values["additional_personnel_cost_pln"],
+        )
+        for key, values in sorted(details.items())
+    ]
 
 
 def chart_data(rows):
@@ -84,7 +126,7 @@ def append(sheet, row):
     sheet.append(cells)
 
 
-def make_workbook(report, edition, revision, rows, categories, series):
+def make_workbook(report, edition, revision, rows, personnel, categories, series):
     book = Workbook()
     summary = book.active
     summary.title = "Summary"
@@ -111,6 +153,15 @@ def make_workbook(report, edition, revision, rows, categories, series):
         )
         chart.set_categories(Reference(data, min_col=1, min_row=2, max_row=len(categories) + 1))
         summary.add_chart(chart, "A16")
+    if personnel:
+        hr = book.create_sheet("Personnel costs")
+        append(hr, ("Measure", "Unit", "Period", "Comparison"))
+        for row in personnel:
+            append(hr, row)
+        detail = book.create_sheet("Personnel by cost center")
+        append(detail, ("Month", "Cost center", "Category", "Total PLN", "In production PLN", "Additional PLN"))
+        for row in cost_details(report):
+            append(detail, row)
     metrics = book.create_sheet("Metrics")
     append(metrics, ("Metric ID", "Label", "Value", "Unit"))
     evidence = book.create_sheet("Evidence")
@@ -159,7 +210,26 @@ def box(slide, key, text, x, y, w, h, size=20, color=NAVY, bold=False):
     return shape
 
 
-def make_deck(report, edition, revision, rows, categories, series):
+def comparison_table(page, rows):
+    table = page.shapes.add_table(
+        len(rows) + 1, 4, Inches(0.7), Inches(1.55), Inches(12), Inches(0.62 * (len(rows) + 1))
+    ).table
+    for col, width in zip(table.columns, (4.7, 1.6, 2.8, 2.9), strict=True):
+        col.width = Inches(width)
+    for i, row in enumerate(
+        [("Measure", "Unit", "Period", "Comparison"), *[(a, b, formatted(c), formatted(d)) for a, b, c, d in rows]]
+    ):
+        for j, value in enumerate(row):
+            cell = table.cell(i, j)
+            cell.text = value
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor.from_string(NAVY if not i else "F1F6F7")
+            p = cell.text_frame.paragraphs[0]
+            p.font.size = Pt(17)
+            p.font.color.rgb = RGBColor.from_string("FFFFFF" if not i else NAVY)
+
+
+def make_deck(report, edition, revision, rows, personnel, categories, series):
     deck = Presentation()
     deck.slide_width, deck.slide_height = Inches(13.333), Inches(7.5)
     period = window_text(report["period"])
@@ -172,28 +242,13 @@ def make_deck(report, edition, revision, rows, categories, series):
         box(page, "edition", footer, 0.6, 6.85, 12.1, 0.43, 13, BLUE)
         return page
 
-    page = slide("Sales and production")
+    page = slide("Sales, production and personnel" if personnel else "Sales and production")
     box(page, "subtitle", "Board financial report", 0.65, 1.65, 11.5, 0.8, 30, TEAL)
     box(page, "period", period, 0.65, 2.85, 12, 0.85, 36, bold=True)
     box(page, "comparison", "Compared with " + compare, 0.65, 3.95, 12, 0.65, 23)
     page = slide("Board measures")
     if rows:
-        table = page.shapes.add_table(
-            len(rows) + 1, 4, Inches(0.7), Inches(1.55), Inches(12), Inches(0.62 * (len(rows) + 1))
-        ).table
-        for col, width in zip(table.columns, (4.7, 1.6, 2.8, 2.9), strict=True):
-            col.width = Inches(width)
-        for i, row in enumerate(
-            [("Measure", "Unit", "Period", "Comparison"), *[(a, b, formatted(c), formatted(d)) for a, b, c, d in rows]]
-        ):
-            for j, value in enumerate(row):
-                cell = table.cell(i, j)
-                cell.text = value
-                cell.fill.solid()
-                cell.fill.fore_color.rgb = RGBColor.from_string(NAVY if not i else "F1F6F7")
-                p = cell.text_frame.paragraphs[0]
-                p.font.size = Pt(17)
-                p.font.color.rgb = RGBColor.from_string("FFFFFF" if not i else NAVY)
+        comparison_table(page, rows)
     else:
         box(page, "empty", "No evidenced metrics in these reporting windows.", 0.7, 2.1, 11, 0.8)
     if series:
@@ -211,6 +266,20 @@ def make_deck(report, edition, revision, rows, categories, series):
         for item, color in zip(chart.series, (TEAL, BLUE), strict=False):
             item.format.fill.solid()
             item.format.fill.fore_color.rgb = RGBColor.from_string(color)
+    if personnel:
+        page = slide("Personnel costs")
+        comparison_table(page, personnel)
+        box(
+            page,
+            "cost-rule",
+            "Combined cost adds only additional personnel cost to production cost.",
+            0.7,
+            5.65,
+            12,
+            0.7,
+            18,
+            TEAL,
+        )
     page = slide("Findings for the board")
     for i, f in enumerate(report["findings"][:3]):
         y = 1.45 + 1.65 * i
@@ -240,13 +309,18 @@ def make_deck(report, edition, revision, rows, categories, series):
     return buf.getvalue()
 
 
-def verify(report, edition, revision, rows, categories, series, xlsx, pptx):
+def verify(report, edition, revision, rows, personnel, categories, series, xlsx, pptx):
     book = load_workbook(BytesIO(xlsx))
     deck = Presentation(BytesIO(pptx))
     summary = list(book["Summary"].values)
     metadata = [edition, revision, report["run_id"], window_text(report["period"]), window_text(report["comparison"])]
     if [r[1] for r in summary[:5]] != metadata or summary[6:] != rows:
         raise ValueError("Workbook edition or summary values differ")
+    if personnel:
+        if list(book["Personnel costs"].values)[1:] != personnel:
+            raise ValueError("Workbook personnel cost summary differs")
+        if list(book["Personnel by cost center"].values)[1:] != cost_details(report):
+            raise ValueError("Workbook personnel cost breakdown differs")
     expected = [(m["metric_id"], m["label"], m["value"], m["unit"]) for m in report["metrics"]]
     if list(book["Metrics"].values)[1:] != expected:
         raise ValueError("Workbook metrics differ")
@@ -289,9 +363,10 @@ def verify(report, edition, revision, rows, categories, series, xlsx, pptx):
     if footers != [expected_footer] * len(deck.slides):
         raise ValueError("Deck edition differs")
     tables = [s.table for p in deck.slides for s in p.shapes if s.has_table]
-    if rows:
-        matrix = [[c.text for c in row.cells] for row in tables[0].rows][1:]
-        if matrix != [[a, b, formatted(c), formatted(d)] for a, b, c, d in rows]:
+    expected_tables = [data for data in (rows, personnel) if data]
+    for table, expected_rows in zip(tables, expected_tables, strict=True):
+        matrix = [[c.text for c in row.cells] for row in table.rows][1:]
+        if matrix != [[a, b, formatted(c), formatted(d)] for a, b, c, d in expected_rows]:
             raise ValueError("Deck headline values differ")
     charts = [s.chart for p in deck.slides for s in p.shapes if s.has_chart]
     if len(charts) != int(bool(series)):
@@ -328,17 +403,19 @@ def stable_office_zip(raw):
 
 def render(report, edition, revision):
     """Return verified XLSX and PPTX bytes for the same approved FinanceOutput."""
-    INPUT.validate(report)
+    has_hr = "departments" in report
+    (HR_INPUT if has_hr else INPUT).validate(report)
     if not isinstance(edition, str) or not edition.strip() or type(revision) is not int or revision < 1:
         raise ValueError("A named edition and positive integer revision are required")
     metrics = {m["metric_id"]: m for m in report["metrics"]}
     if len(metrics) != len(report["metrics"]) or any(set(f["metric_ids"]) - metrics.keys() for f in report["findings"]):
         raise ValueError("Duplicate or unknown metric ID")
-    rows = board_rows(metrics)
+    personnel = personnel_rows(metrics) if has_hr else []
+    rows = board_rows(metrics, personnel)
     categories, series = chart_data(rows)
-    xlsx = stable_office_zip(make_workbook(report, edition, revision, rows, categories, series))
-    pptx = stable_office_zip(make_deck(report, edition, revision, rows, categories, series))
-    verify(report, edition, revision, rows, categories, series, xlsx, pptx)
+    xlsx = stable_office_zip(make_workbook(report, edition, revision, rows, personnel, categories, series))
+    pptx = stable_office_zip(make_deck(report, edition, revision, rows, personnel, categories, series))
+    verify(report, edition, revision, rows, personnel, categories, series, xlsx, pptx)
     return {"xlsx": xlsx, "pptx": pptx}
 
 
